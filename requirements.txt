@@ -1,0 +1,9 @@
+psycopg2-binary
+python-dotenv
+pandas
+pyarrow
+duckdb
+sqlalchemy
+pymongo>=4.6.0
+kafka-python>=2.0.2
+pytest

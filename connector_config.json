@@ -1,0 +1,19 @@
+{
+  "name": "mongo-sales-source",
+  "config": {
+    "connector.class": "com.mongodb.kafka.connect.MongoSourceConnector",
+    "tasks.max": "1",
+    "connection.uri": "mongodb://mongo:27017/?replicaSet=rs0",
+    "database": "sales_db",
+    "collection": "",
+    "topic.prefix": "mongo",
+    "change.stream.full.document": "updateLookup",
+    "publish.full.document.only": "false",
+    "output.format.value": "json",
+    "output.json.formatter": "com.mongodb.kafka.connect.source.json.formatter.SimplifiedJson",
+    "startup.mode": "latest",
+    "errors.tolerance": "all",
+    "errors.log.enable": "true",
+    "document.id.strategy": "com.mongodb.kafka.connect.source.producer.id.BsonOidProducerIdStrategy"
+  }
+}
