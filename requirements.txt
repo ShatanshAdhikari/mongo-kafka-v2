@@ -6,4 +6,6 @@ duckdb
 sqlalchemy
 pymongo>=4.6.0
 kafka-python>=2.0.2
+pgvector>=0.3.0
+sentence-transformers>=2.7.0
 pytest

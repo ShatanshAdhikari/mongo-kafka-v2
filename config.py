@@ -45,3 +45,7 @@ SNOWFLAKE_WAREHOUSE = os.getenv("SNOWFLAKE_WAREHOUSE", "COMPUTE_WH")
 SNOWFLAKE_DATABASE  = os.getenv("SNOWFLAKE_DATABASE", "SALES_DW")
 SNOWFLAKE_SCHEMA    = os.getenv("SNOWFLAKE_SCHEMA", "GOLD")
 USE_SNOWFLAKE       = os.getenv("USE_SNOWFLAKE", "false").lower() == "true"
+
+# ── Vector embeddings ─────────────────────────────────────────────────
+EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
+PG_VECTOR_DIM   = int(os.getenv("PG_VECTOR_DIM", "384"))

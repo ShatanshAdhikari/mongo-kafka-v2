@@ -2,14 +2,28 @@ version: "3.8"
 
 services:
 
-  mongo:
-    image: mongo:7.0
-    container_name: mongo
-    ports:
-      - "27017:27017"
-    command: ["--replSet", "rs0", "--bind_ip_all"]
-    volumes:
-      - mongo_data:/data/db
+  # Local MongoDB removed — using MongoDB Atlas (cloud).
+  # To restore local dev mode: uncomment the blocks below and set
+  # MONGO_URI=mongodb://localhost:27017/?replicaSet=rs0 in .env
+  #
+  # mongo:
+  #   image: mongo:7.0
+  #   container_name: mongo
+  #   ports:
+  #     - "27017:27017"
+  #   command: ["--replSet", "rs0", "--bind_ip_all"]
+  #   volumes:
+  #     - mongo_data:/data/db
+  #
+  # mongo-express:
+  #   image: mongo-express
+  #   container_name: mongo-express
+  #   ports:
+  #     - "8081:8081"
+  #   environment:
+  #     ME_CONFIG_MONGODB_URL: mongodb://mongo:27017/
+  #   depends_on:
+  #     - mongo
 
   zookeeper:
     image: confluentinc/cp-zookeeper:7.6.0
@@ -35,20 +49,10 @@ services:
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
 
-  mongo-express:
-    image: mongo-express
-    container_name: mongo-express
-    ports:
-      - "8081:8081"
-    environment:
-      ME_CONFIG_MONGODB_URL: mongodb://mongo:27017/
-    depends_on:
-      - mongo
-
   kafka-connect:
     build: .
     container_name: kafka-connect
-    depends_on: [kafka, mongo]
+    depends_on: [kafka]
     ports:
       - "8083:8083"
     environment:
@@ -67,5 +71,19 @@ services:
       CONNECT_PLUGIN_PATH: /usr/share/confluent-hub-components
     command: /etc/confluent/docker/run
 
+  postgres:
+    image: pgvector/pgvector:pg15
+    container_name: postgres
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB: sales_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${PG_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
+
 volumes:
-  mongo_data:
+  # mongo_data:  # uncomment if restoring local MongoDB
+  postgres_data:
