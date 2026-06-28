@@ -44,15 +44,31 @@ V2 of an original pipeline in `MONGO_KAFKA` (kept untouched as reference).
 - **pgvector image:** `pgvector/pgvector:pg15` (not plain `postgres:15`)
 - **Embedding model:** `all-MiniLM-L6-v2` (384 dimensions, ~90MB download on first run)
 
+## Completed (2026-06-28)
+
+- [x] `.env` — Atlas URI + embedding vars set
+- [x] `config.py` — `EMBEDDING_MODEL`, `PG_VECTOR_DIM` added
+- [x] `connector_config.json` — Atlas URI, `startup.mode: copy_existing`, `errors.tolerance: none`
+- [x] `docker-compose.yml` — local mongo commented out, pgvector postgres added
+- [x] `requirements.txt` — `pgvector>=0.3.0`, `sentence-transformers>=2.7.0` added
+- [x] `load.py` — `load_postgres_silver()`, `load_postgres_vectors()`, `_setup_vector_schema()` implemented
+- [x] `seed_atlas.py` — Atlas-compatible seed script (reads Silver Parquet, no directConnection)
+- [x] End-to-end pipeline verified: 21 customers, 15 products, 30 orders, 57 order_items, 30 payments in PostgreSQL + pgvector
+
 ## Pending Work
 
-- [ ] Update `.env` with Atlas URI + embedding vars
-- [ ] Update `config.py` with `EMBEDDING_MODEL`, `PG_VECTOR_DIM`
-- [ ] Update `connector_config.json` (Atlas URI + startup.mode + errors.tolerance)
-- [ ] Update `docker-compose.yml` (comment out mongo; add pgvector postgres)
-- [ ] Update `requirements.txt` (pgvector, sentence-transformers)
-- [ ] Update `load.py` (Silver tables + pgvector functions)
-- [ ] Verify: end-to-end insert in Atlas → appears in `customers` + `customers_vectors`
+### High priority
+- [ ] **Metabase** — reconnect to new pgvector PostgreSQL container (port 5432); add Silver tables to dashboards
+- [ ] **Near real-time** — implement `--auto-transform` flag in `consumer.py` + `main.py` (see fixes.md Fix 2)
+- [ ] **Lag-based drain** — replace fixed 60s timeout with `is_kafka_drained()` check in `consumer.py` (see fixes.md Fix 3)
+- [ ] **Tests** — run `pytest tests/` to verify schema_handler, consumer, and integration tests still pass
+
+### Low priority
+- [ ] **`seed_mongo.py`** — deprecate or delete; replaced by `seed_atlas.py`
+- [ ] **HF_TOKEN** — add to `.env` to silence Hugging Face unauthenticated warning and get higher rate limits
+- [ ] **Snowflake** — set `USE_SNOWFLAKE=true` in `.env` and add credentials when ready to test that path
+- [ ] **Scheduled run** — configure Task Scheduler or cron to run `python main.py` on a recurring interval
+- [ ] **Production hardening** — restrict Atlas Network Access from `0.0.0.0/0` to specific IPs
 
 ## Quick Commands
 
