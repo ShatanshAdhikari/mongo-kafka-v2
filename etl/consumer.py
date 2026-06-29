@@ -11,6 +11,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import time
 from datetime import datetime, timezone
 
@@ -23,7 +24,7 @@ from etl.config import (
     KAFKA_AUTO_OFFSET_RESET,
     KAFKA_BROKERS,
     KAFKA_GROUP_ID,
-    KAFKA_TOPICS,
+    MONGO_DB,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [CONSUMER] %(message)s")

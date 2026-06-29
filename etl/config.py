@@ -50,5 +50,7 @@ USE_SNOWFLAKE       = os.getenv("USE_SNOWFLAKE", "false").lower() == "true"
 EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
 PG_VECTOR_DIM   = int(os.getenv("PG_VECTOR_DIM", "384"))
 
-# ── PostgreSQL schema (separates V2 tables from V1 in Metabase) ───────
-PG_SCHEMA = "mongo_kafka_v2"
+# ── PostgreSQL schemas (one per medallion layer, visible in Metabase) ──
+PG_SCHEMA_SILVER = "silver"   # customers, products, orders, order_items, payments, vectors
+PG_SCHEMA_GOLD   = "gold"     # customer_metrics, product_metrics, monthly_sales
+PG_SCHEMA_CDC    = "cdc"      # kafka_events

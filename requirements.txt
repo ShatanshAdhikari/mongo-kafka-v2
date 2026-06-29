@@ -9,3 +9,5 @@ kafka-python>=2.0.2
 pgvector>=0.3.0
 sentence-transformers>=2.7.0
 pytest
+fastapi>=0.111.0
+uvicorn>=0.30.0

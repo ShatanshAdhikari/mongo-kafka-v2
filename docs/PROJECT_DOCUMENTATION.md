@@ -9,39 +9,43 @@
 6. [Errors We Hit and How We Fixed Them](#6-errors-we-hit-and-how-we-fixed-them)
 7. [Metabase Setup](#7-metabase-setup)
 8. [Q&A — Questions Asked During the Build](#8-qa--questions-asked-during-the-build)
+9. [Semantic Search API](#9-semantic-search-api)
+10. [Running Everything Together — Step by Step](#10-running-everything-together--step-by-step)
+11. [POC & Production Guide](poc.md)
+12. [What's Left To Do](#12-whats-left-to-do)
 
 ---
 
 ## 1. What We Built
 
-An **event-driven ELT pipeline** that extends an existing batch pipeline (in `DATA_ENG`).
+An **event-driven ELT pipeline** (V2) with semantic search for admin-side queries. See [poc.md](poc.md) for the problem statement, validated assumptions, and production guide.
 
-**Starting point:** 5 tables in PostgreSQL (`customers`, `products`, `orders`, `order_items`, `payments`)
-
-**End result:** A real-time capable pipeline where:
-- MongoDB is the **live data source**
-- Kafka **captures every change** (insert, update, delete) automatically
-- Data flows through a **Bronze → Silver → Gold** medallion architecture
-- Gold data is loaded into **PostgreSQL** and **DuckDB** for Metabase dashboards
-- Metabase has **two database connections**: PostgreSQL (processed analytics) and MongoDB (live raw data)
+| Component | Description |
+|---|---|
+| **CDC pipeline** | MongoDB Atlas → Kafka → Bronze Parquet → Silver → Gold, fully event-driven |
+| **Silver layer in PostgreSQL** | Clean, flat tables: `customers`, `products`, `orders`, `order_items`, `payments` |
+| **Gold layer in PostgreSQL** | Aggregated metrics: `customer_metrics`, `product_metrics`, `monthly_sales` |
+| **CDC audit log** | `kafka_events` — full log of every MongoDB change event |
+| **pgvector** | 384-dim embeddings for products and customers, HNSW cosine index |
+| **Semantic Search API** | FastAPI at `localhost:8000` — autocomplete + semantic search + browser UI |
+| **Metabase** | Three schema groups: `silver`, `gold`, `cdc` |
+| **Monitor script** | `scripts/monitor.py` — row counts, recent events, semantic search CLI |
 
 ---
 
 ## 2. Full Architecture
 
 ```
-PostgreSQL (one-time seed only)
-    │
-    └── seed_mongo.py ──────────────────────────────► MongoDB (sales_db)
+seed_atlas.py (one-time) ──────────────────────────► MongoDB Atlas (cloud)
                                                            │
-                                                    5 live collections:
+                                                    5 collections:
                                                     customers, products,
                                                     orders, order_items,
                                                     payments
                                                            │
                                                Kafka Connect (CDC)
                                                MongoDB Source Connector
-                                               watches for every change
+                                               (startup.mode: copy_existing)
                                                            │
                                                     Kafka Topics
                                               mongo.sales_db.customers
@@ -51,9 +55,11 @@ PostgreSQL (one-time seed only)
                                               mongo.sales_db.payments
                                                            │
                                                      consumer.py
+                                                (lag-based drain + auto-transform)
                                                            │
                                               Bronze Parquet (data_lake/bronze/)
                                               Partitioned by collection + date
+                                              Immutable — never deleted
                                                            │
                                                     transform.py
                                                            │
@@ -66,83 +72,134 @@ PostgreSQL (one-time seed only)
                              orders_clean                                monthly_sales
                              order_items_clean
                              payments_clean
-                                                                               │
-                                                                         load.py
-                                                                               │
-                                                          ┌────────────────────┼────────────────────┐
-                                                          │                    │                    │
-                                                    DuckDB              PostgreSQL             kafka_events
-                                                  analytics.duckdb     Gold tables            (all Bronze
-                                                                                               events as a
-                                                                                               single table)
-                                                                               │
-                                                                          Metabase
-                                                                    Sales Analytics schema
+                                                           │
+                                                        load.py
+                                                           │
+                          ┌────────────────────┬──────────┴──────────┬────────────────────┐
+                          │                    │                      │                    │
+                       DuckDB          PostgreSQL              PostgreSQL            PostgreSQL
+                   analytics.duckdb   schema: gold           schema: silver         schema: cdc
+                                      customer_metrics        customers              kafka_events
+                                      product_metrics         products
+                                      monthly_sales           orders
+                                                              order_items
+                                                              payments
+                                                              products_vectors (pgvector)
+                                                              customers_vectors (pgvector)
+                                                                      │
+                                                             FastAPI Search API
+                                                             localhost:8000
+                                                             - Autocomplete (ILIKE)
+                                                             - Semantic search (pgvector)
+                                                             - Browser UI
+                                                                      │
+                                                                 Metabase
+                                                         silver / gold / cdc schemas
 ```
 
 ---
 
 ## 3. Infrastructure Setup
 
-### Docker Services (`docker-compose.yml`)
+### Docker Services (`docker/docker-compose.yml`)
 
 | Service | Image | Port | Purpose |
 |---|---|---|---|
-| `mongo` | mongo:7.0 | 27017 | MongoDB with Replica Set (`rs0`) — required for Change Streams |
 | `zookeeper` | cp-zookeeper:7.6.0 | 2181 | Kafka coordination |
 | `kafka` | cp-kafka:7.6.0 | 9092 | Kafka broker |
 | `kafka-connect` | custom (Dockerfile) | 8083 | Kafka Connect with MongoDB Source Connector |
+| `postgres` | pgvector/pgvector:pg15 | 5432 | PostgreSQL with pgvector extension |
+
+MongoDB runs on **MongoDB Atlas** (cloud) — no local mongo container in V2.
+
+Start with:
+```bash
+docker compose -f docker/docker-compose.yml --env-file .env up -d --build
+```
+The `--env-file .env` flag is required because the compose file is in the `docker/` subfolder.
 
 ### Two Kafka Listeners
 Kafka needs two listeners because host machine and Docker containers use different hostnames:
-- `PLAINTEXT://localhost:9092` — for scripts running on the host (consumer.py, etc.)
-- `PLAINTEXT_INTERNAL://kafka:29092` — for Docker-internal services (kafka-connect)
+- `PLAINTEXT://localhost:9092` — for scripts running on the host (`consumer.py`, etc.)
+- `PLAINTEXT_INTERNAL://kafka:29092` — for Docker-internal services (`kafka-connect`)
 
-### MongoDB Replica Set
-Change Streams require MongoDB to run as a Replica Set. After starting Docker:
-```bash
-docker exec -it mongo mongosh --eval "rs.initiate({_id:'rs0', members:[{_id:0,host:'mongo:27017'}]})"
-```
-The hostname must be `mongo:27017` (not `localhost`) so Kafka Connect can reach it internally.
+### PostgreSQL Schemas
+Three schemas separate the medallion layers — visible as distinct groups in Metabase:
+
+| Schema | Tables | Purpose |
+|---|---|---|
+| `silver` | customers, products, orders, order_items, payments, products_vectors, customers_vectors | Cleaned source data + embeddings |
+| `gold` | customer_metrics, product_metrics, monthly_sales | Aggregated business metrics |
+| `cdc` | kafka_events | Full audit log of every MongoDB change event |
 
 ### MongoDB Kafka Connector
-Installed via Dockerfile (curl download, not confluent-hub internet install):
-```dockerfile
-FROM confluentinc/cp-kafka-connect:7.6.0
-RUN curl -sL "https://hub-downloads.confluent.io/..." -o /tmp/mongodb-connector.zip && \
-    confluent-hub install --no-prompt /tmp/mongodb-connector.zip
-```
-Registered via `connector_config.json`:
+Registered via `scripts/register_connector.py`. Key settings in `connector_config.json`:
 ```json
 {
   "connector.class": "com.mongodb.kafka.connect.MongoSourceConnector",
-  "connection.uri": "mongodb://mongo:27017/?replicaSet=rs0",
+  "connection.uri": "<Atlas +srv URI>",
   "database": "sales_db",
+  "collection": "",
+  "startup.mode": "copy_existing",
+  "errors.tolerance": "none",
   "change.stream.full.document": "updateLookup"
 }
 ```
-`updateLookup` is critical — it fetches the full document on every update, not just the changed fields.
+- `collection: ""` — watches all collections in `sales_db`
+- `startup.mode: copy_existing` — backfills existing documents on first run
+- `updateLookup` — fetches the full document on every update, not just changed fields
+
+### pgvector
+Two vector tables live in the `silver` schema:
+- `products_vectors` — 384-dim embeddings of `product_name + category + price`
+- `customers_vectors` — 384-dim embeddings of `first_name + last_name + email + city`
+
+Both have HNSW cosine indexes for fast approximate nearest-neighbour search at scale:
+```sql
+CREATE INDEX idx_products_vectors_hnsw
+ON silver.products_vectors USING hnsw (embedding vector_cosine_ops);
+```
 
 ---
 
 ## 4. Files and What They Do
 
+### Pipeline core (`etl/`)
 | File | Purpose |
 |---|---|
-| `docker-compose.yml` | Spins up MongoDB, Zookeeper, Kafka, Kafka Connect |
-| `Dockerfile` | Builds kafka-connect image with MongoDB connector pre-installed |
-| `connector_config.json` | Registers the MongoDB Source Connector with Kafka Connect |
-| `.env` | Credentials (never commit to git) — PG password, Mongo URI, Kafka brokers |
-| `config.py` | Central config — loads `.env`, defines all paths and settings |
-| `seed_mongo.py` | One-time script — reads PostgreSQL tables, inserts into MongoDB |
-| `consumer.py` | Kafka consumer — reads events from all 5 topics, writes to Bronze Parquet |
-| `transform.py` | Bronze → Silver (clean) → Gold (aggregate) |
-| `load.py` | Gold → DuckDB, Gold → PostgreSQL, Bronze → kafka_events table |
-| `main.py` | Orchestrator — runs consumer + transform + load in sequence |
-| `schema_handler.py` | Utility — flattens nested docs, normalizes BSON types, enforces schemas |
-| `checkpoints.py` | Saves Kafka consumer offsets so pipeline can resume from last position |
-| `run_pipeline.bat` | Windows batch file to run the full pipeline with one click |
+| `etl/config.py` | Central config — loads `.env`, defines all paths, schema names, Kafka settings |
+| `etl/consumer.py` | Kafka consumer — reads events, writes Bronze Parquet; lag-based drain + auto-transform |
+| `etl/transform.py` | Bronze → Silver (clean per collection) → Gold (aggregated metrics) |
+| `etl/load.py` | Silver/Gold → PostgreSQL (3 schemas), Gold → DuckDB, Bronze → kafka_events |
+| `etl/schema_handler.py` | Flattens nested BSON docs, normalizes types, enforces Silver schemas |
+| `etl/checkpoints.py` | Saves Kafka offsets to disk so pipeline resumes from last position |
+
+### Scripts (`scripts/`)
+| File | Purpose |
+|---|---|
+| `scripts/seed_atlas.py` | One-time: reads Silver Parquet, inserts into MongoDB Atlas |
+| `scripts/register_connector.py` | Registers Kafka connector with Kafka Connect REST API |
+| `scripts/monitor.py` | Shows row counts, recent events, semantic search CLI (`--search`) |
+| `scripts/connector_config.json` | Connector settings — Atlas URI, startup mode, error tolerance |
+
+### API (`api/`)
+| File | Purpose |
+|---|---|
+| `api/search_api.py` | FastAPI app — autocomplete, semantic search endpoints, browser UI at `/` |
+
+### Infrastructure (`docker/`)
+| File | Purpose |
+|---|---|
+| `docker/docker-compose.yml` | Zookeeper, Kafka, Kafka Connect, PostgreSQL (pgvector) |
+| `docker/Dockerfile` | Builds kafka-connect image with MongoDB connector pre-installed |
+
+### Root
+| File | Purpose |
+|---|---|
+| `main.py` | Orchestrator — `--streaming`, `--auto-transform`, `--transform-only` flags |
+| `.env` | Credentials — never commit to git |
 | `requirements.txt` | Python dependencies |
+| `run_pipeline.bat` | One-click Windows batch runner |
 
 ### Data Lake Structure
 ```
@@ -388,6 +445,233 @@ LIMIT 10;
 ```
 
 **The cosine distance operator `<=>` is provided by pgvector.** Without pgvector this query would not be possible at all — standard PostgreSQL has no vector type or distance operators. The HNSW index (`idx_products_vectors_hnsw`) will make this query fast at scale without changing the query syntax.
+
+---
+
+## 9. Semantic Search API
+
+A FastAPI application (`api/search_api.py`) exposes the pgvector embeddings over HTTP with a built-in browser UI.
+
+### What it provides
+
+| Feature | How it works |
+|---|---|
+| Autocomplete dropdown | As you type, calls `/autocomplete/products` — fast SQL `ILIKE` match, no ML |
+| Semantic search | On submit, calls `/search/products` — encodes query with `all-MiniLM-L6-v2`, finds closest vectors via cosine distance |
+| Browser UI | Served at `http://localhost:8000` — no separate frontend needed |
+| Swagger docs | Auto-generated at `http://localhost:8000/docs` |
+
+### Endpoints
+
+| Endpoint | Description |
+|---|---|
+| `GET /` | Browser search UI with autocomplete |
+| `GET /health` | Returns `{"status": "ok", "model": "all-MiniLM-L6-v2"}` |
+| `GET /autocomplete/products?q=Wire` | Fast prefix suggestions (ILIKE, no ML) |
+| `GET /autocomplete/customers?q=John` | Fast prefix suggestions for customers |
+| `GET /search/products?q=wireless+headphones&limit=5` | Semantic product search |
+| `GET /search/customers?q=john+seattle&limit=5` | Semantic customer search |
+
+### How autocomplete and semantic search differ
+
+- **Autocomplete** (`/autocomplete/...`) — pure SQL, runs in <5ms. Matches names that *contain* your typed characters. Used for the dropdown suggestions as you type.
+- **Semantic search** (`/search/...`) — ML-powered, runs in ~50–100ms. Finds results by *meaning*, not exact text. "wireless headphones" returns "Wireless Mouse" even though headphones don't exist in the database.
+
+### Start the API
+
+```bash
+python -m uvicorn api.search_api:app --reload --port 8000
+```
+
+Then open `http://localhost:8000` in your browser.
+
+### Using the UI
+
+1. Select **Products** or **Customers** tab
+2. Start typing — a dropdown appears with matching names (autocomplete)
+3. Pick a suggestion with arrow keys + Enter, or click it
+4. Or finish typing freely and click **Search** for a full semantic search
+5. Results show with a similarity percentage bar — higher means closer match
+
+### curl examples
+
+```bash
+# Health check
+curl http://localhost:8000/health
+
+# Autocomplete (fast, as-you-type)
+curl "http://localhost:8000/autocomplete/products?q=Wire"
+
+# Semantic search
+curl "http://localhost:8000/search/products?q=wireless+headphones&limit=5"
+curl "http://localhost:8000/search/customers?q=john+seattle&limit=3"
+```
+
+---
+
+## 10. Running Everything Together — Step by Step
+
+### Prerequisites (one-time setup)
+These steps only need to be done once on a fresh machine.
+
+**Step 1 — Start Docker infrastructure**
+```bash
+docker compose -f docker/docker-compose.yml --env-file .env up -d --build
+```
+This starts: Zookeeper, Kafka, Kafka Connect, PostgreSQL (pgvector).
+
+**Step 2 — Verify containers are running**
+```bash
+docker ps
+```
+You should see: `zookeeper`, `kafka`, `kafka-connect`, `postgres`.
+
+**Step 3 — Register the Kafka connector**
+```bash
+python scripts/register_connector.py
+```
+This connects the MongoDB Atlas source to Kafka topics. Only needed once (or after a full Docker teardown).
+
+**Step 4 — Verify the connector is running**
+```bash
+curl http://localhost:8083/connectors/mongo-sales-source/status
+```
+State should be `RUNNING`.
+
+**Step 5 — Seed MongoDB Atlas** *(skip if Atlas already has data)*
+```bash
+python scripts/seed_atlas.py
+```
+
+---
+
+### Daily workflow (every time you work on the project)
+
+**Step 1 — Start Docker** *(if not already running)*
+```bash
+docker compose -f docker/docker-compose.yml --env-file .env up -d
+```
+
+**Step 2 — Run the pipeline** (consume Kafka events → transform → load into PostgreSQL)
+```bash
+python main.py
+```
+Or for continuous mode that auto-transforms every 60 seconds:
+```bash
+python main.py --streaming --auto-transform 60
+```
+
+**Step 3 — Verify data loaded correctly**
+```bash
+python scripts/monitor.py
+```
+Shows row counts across all Silver, Gold, and CDC tables.
+
+**Step 4 — Start the search API**
+```bash
+python -m uvicorn api.search_api:app --reload --port 8000
+```
+
+**Step 5 — Open the search UI**
+
+Go to `http://localhost:8000` in your browser.
+
+**Step 6 — Open Metabase** *(optional)*
+
+Go to `http://localhost:3000`. Click **Admin → Databases → Sales Analytics → Sync database schema now** if tables are missing.
+
+---
+
+### All services at a glance
+
+| Service | URL | Started by |
+|---|---|---|
+| Kafka Connect API | `http://localhost:8083` | Docker |
+| PostgreSQL | `localhost:5432` | Docker |
+| Semantic Search UI | `http://localhost:8000` | `uvicorn api.search_api:app` |
+| Swagger / API docs | `http://localhost:8000/docs` | `uvicorn api.search_api:app` |
+| Metabase | `http://localhost:3000` | Separate Docker container |
+
+---
+
+## 12. What's Left To Do
+
+### High priority
+
+**Dynamic collection support**
+The pipeline currently hard-codes 5 collections (`customers`, `products`, `orders`, `order_items`, `payments`). If a new collection is created in MongoDB it will not flow through automatically.
+- `etl/consumer.py` — switch from fixed topic list to regex pattern subscription (`^mongo\.sales_db\..+`)
+- `etl/transform.py` — add `clean_generic_from_events(collection)` fallback for unknown collections; update `run_silver()` to scan Bronze dir; update `run_gold()` to passthrough unknown Silver files to Gold as-is
+- `etl/load.py` — make `load_postgres_silver()` and `load_postgres()` scan Silver/Gold dirs dynamically instead of reading from hardcoded `SILVER_TABLES` / `GOLD_TABLES` dicts
+
+**Metabase dashboards**
+Tables are visible in Metabase under the `silver`, `gold`, and `cdc` schemas but no charts or dashboards have been built yet.
+- Build a revenue dashboard using `gold.monthly_sales`
+- Build a top products chart using `gold.product_metrics`
+- Build a customer table using `silver.customers`
+- Build an event log view using `cdc.kafka_events`
+
+**Search API startup**
+The search API must be started manually every session with `uvicorn`. It has no persistent process.
+- Add a Windows Task Scheduler entry to start `uvicorn api.search_api:app --port 8000` on login
+- Or add it to `run_pipeline.bat` so it starts alongside the pipeline
+
+---
+
+### Medium priority
+
+**`seed_mongo.py` deprecation**
+`scripts/seed_mongo.py` targets a local Docker MongoDB and no longer works with Atlas. It has been replaced by `scripts/seed_atlas.py` but still exists and may cause confusion.
+- Delete `scripts/seed_mongo.py` or add a deprecation notice at the top
+
+**Snowflake integration**
+`load.py` has `load_snowflake()` implemented but never tested. The `USE_SNOWFLAKE` flag in `.env` is set to `false`.
+- Add Snowflake credentials to `.env`
+- Set `USE_SNOWFLAKE=true`
+- Run `python main.py --transform-only` and verify Gold tables appear in Snowflake
+
+**Scheduled pipeline run**
+Currently the pipeline only runs when `python main.py` is triggered manually.
+- Configure Windows Task Scheduler to run `python main.py` every 5–15 minutes
+- Or run `python main.py --streaming --auto-transform 300` as a persistent background process
+
+---
+
+### Low priority (production hardening)
+
+**Atlas Network Access**
+MongoDB Atlas is currently accessible from `0.0.0.0/0` (any IP). This is fine for development but should be restricted before sharing with others.
+- In Atlas → Network Access → replace `0.0.0.0/0` with your machine's IP or office CIDR
+
+**Search API security**
+The API at `localhost:8000` has no authentication. Anyone who can reach the port can query it.
+- Add an API key header check in `api/search_api.py`
+- Or restrict port 8000 in Windows Firewall to localhost only
+
+**Search API response caching**
+The same query re-encodes the vector on every request. Adding a simple in-memory cache would eliminate redundant ML inference for repeated queries.
+- Use `functools.lru_cache` or a Redis cache keyed by `(tab, query_string)`
+
+---
+
+### Completed in this session ✓
+
+| Item | Status |
+|---|---|
+| MongoDB Atlas URI | Done |
+| Silver tables in PostgreSQL | Done |
+| pgvector + HNSW index | Done |
+| schema split: `silver` / `gold` / `cdc` | Done |
+| `mongo_kafka_v2` schema dropped | Done |
+| Near real-time `--auto-transform` flag | Done |
+| Lag-based drain `is_kafka_drained()` | Done |
+| `pytest tests/` — all 19 tests pass | Done |
+| HF_TOKEN added to `.env` | Done |
+| Semantic Search API (FastAPI) | Done |
+| Autocomplete dropdown UI | Done |
+| `scripts/monitor.py` | Done |
+| Documentation updated | Done |
+| `docs/poc.md` with production guide | Done |
 
 ---
 

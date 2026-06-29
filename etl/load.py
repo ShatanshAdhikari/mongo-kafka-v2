@@ -13,7 +13,9 @@ from etl.config import (
     DUCKDB_PATH,
     EMBEDDING_MODEL,
     GOLD_DIR,
-    PG_SCHEMA,
+    PG_SCHEMA_CDC,
+    PG_SCHEMA_GOLD,
+    PG_SCHEMA_SILVER,
     PG_VECTOR_DIM,
     SILVER_DIR,
     SNOWFLAKE_ACCOUNT,
@@ -42,9 +44,10 @@ SILVER_TABLES = {
 _sentence_model = None  # cached SentenceTransformer; avoids reloading 90MB on each run_load() call
 
 
-def _ensure_schema(engine) -> None:
+def _ensure_schemas(engine) -> None:
     with engine.begin() as conn:
-        conn.execute(text(f"CREATE SCHEMA IF NOT EXISTS {PG_SCHEMA}"))
+        for schema in (PG_SCHEMA_SILVER, PG_SCHEMA_GOLD, PG_SCHEMA_CDC):
+            conn.execute(text(f"CREATE SCHEMA IF NOT EXISTS {schema}"))
 
 
 def load_duckdb() -> None:
@@ -66,17 +69,17 @@ def load_duckdb() -> None:
 
 
 def load_postgres() -> None:
-    print(f"[LOAD] Loading Gold datasets into PostgreSQL (schema: {PG_SCHEMA})...")
+    print(f"[LOAD] Loading Gold datasets into PostgreSQL (schema: {PG_SCHEMA_GOLD})...")
     c = DB_CONFIG
     engine = create_engine(
         f"postgresql+psycopg2://{c['user']}:{c['password']}@{c['host']}:{c['port']}/{c['dbname']}"
     )
-    _ensure_schema(engine)
+    _ensure_schemas(engine)
 
     for table_name, filename in GOLD_TABLES.items():
         parquet_path = os.path.join(GOLD_DIR, filename)
         df = pd.read_parquet(parquet_path)
-        df.to_sql(table_name, engine, schema=PG_SCHEMA, if_exists="replace", index=False)
+        df.to_sql(table_name, engine, schema=PG_SCHEMA_GOLD, if_exists="replace", index=False)
         print(f"  {table_name}: {len(df)} rows loaded")
 
     print("[LOAD] PostgreSQL gold tables updated.")
@@ -117,12 +120,12 @@ def load_snowflake() -> None:
 
 
 def load_postgres_silver() -> None:
-    print(f"[LOAD] Loading Silver datasets into PostgreSQL (schema: {PG_SCHEMA})...")
+    print(f"[LOAD] Loading Silver datasets into PostgreSQL (schema: {PG_SCHEMA_SILVER})...")
     c = DB_CONFIG
     engine = create_engine(
         f"postgresql+psycopg2://{c['user']}:{c['password']}@{c['host']}:{c['port']}/{c['dbname']}"
     )
-    _ensure_schema(engine)
+    _ensure_schemas(engine)
 
     for table_name, filename in SILVER_TABLES.items():
         parquet_path = os.path.join(SILVER_DIR, filename)
@@ -130,7 +133,7 @@ def load_postgres_silver() -> None:
             print(f"  {table_name}: parquet not found — skipping")
             continue
         df = pd.read_parquet(parquet_path)
-        df.to_sql(table_name, engine, schema=PG_SCHEMA, if_exists="replace", index=False)
+        df.to_sql(table_name, engine, schema=PG_SCHEMA_SILVER, if_exists="replace", index=False)
         print(f"  {table_name}: {len(df)} rows loaded")
     print("[LOAD] PostgreSQL silver tables updated.")
 
@@ -138,8 +141,8 @@ def load_postgres_silver() -> None:
 def _setup_vector_schema(cur) -> None:
     """Idempotent DDL: pgvector extension, vector tables, and HNSW cosine indexes."""
     cur.execute("CREATE EXTENSION IF NOT EXISTS vector")
-    cur.execute(f"CREATE SCHEMA IF NOT EXISTS {PG_SCHEMA}")
-    cur.execute(f"SET search_path TO {PG_SCHEMA}, public")
+    cur.execute(f"CREATE SCHEMA IF NOT EXISTS {PG_SCHEMA_SILVER}")
+    cur.execute(f"SET search_path TO {PG_SCHEMA_SILVER}, public")
 
     cur.execute(f"""
         CREATE TABLE IF NOT EXISTS products_vectors (
@@ -233,7 +236,7 @@ def load_postgres_vectors() -> None:
     with conn:
         with conn.cursor() as cur:
             cur.execute("CREATE EXTENSION IF NOT EXISTS vector")
-            cur.execute(f"CREATE SCHEMA IF NOT EXISTS {PG_SCHEMA}")
+            cur.execute(f"CREATE SCHEMA IF NOT EXISTS {PG_SCHEMA_SILVER}")
 
     register_vector(conn)
 
@@ -319,8 +322,8 @@ def load_kafka_events() -> None:
     engine = create_engine(
         f"postgresql+psycopg2://{c['user']}:{c['password']}@{c['host']}:{c['port']}/{c['dbname']}"
     )
-    _ensure_schema(engine)
-    df.to_sql("kafka_events", engine, schema=PG_SCHEMA, if_exists="replace", index=False)
+    _ensure_schemas(engine)
+    df.to_sql("kafka_events", engine, schema=PG_SCHEMA_CDC, if_exists="replace", index=False)
     print(f"  kafka_events: {len(df)} rows loaded")
     print("[LOAD] Kafka events table updated.")
 

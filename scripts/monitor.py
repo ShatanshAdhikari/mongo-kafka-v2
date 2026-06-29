@@ -11,7 +11,7 @@ import argparse
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import psycopg2
-from etl.config import DB_CONFIG, PG_SCHEMA
+from etl.config import DB_CONFIG, PG_SCHEMA_SILVER, PG_SCHEMA_GOLD, PG_SCHEMA_CDC
 
 
 def get_conn():
@@ -20,31 +20,35 @@ def get_conn():
         host=c["host"], port=c["port"],
         dbname=c["dbname"], user=c["user"], password=c["password"],
     )
-    # Default search path to V2 schema so unqualified table names resolve correctly
-    with conn.cursor() as cur:
-        cur.execute(f"SET search_path TO {PG_SCHEMA}, public")
-    conn.commit()
     return conn
 
 
 def show_row_counts(cur):
-    tables = [
-        "customers", "products", "orders", "order_items", "payments",
-        "customer_metrics", "product_metrics", "monthly_sales",
-        "products_vectors", "customers_vectors", "kafka_events",
+    tables_by_schema = [
+        (PG_SCHEMA_SILVER, "customers"),
+        (PG_SCHEMA_SILVER, "products"),
+        (PG_SCHEMA_SILVER, "orders"),
+        (PG_SCHEMA_SILVER, "order_items"),
+        (PG_SCHEMA_SILVER, "payments"),
+        (PG_SCHEMA_SILVER, "products_vectors"),
+        (PG_SCHEMA_SILVER, "customers_vectors"),
+        (PG_SCHEMA_GOLD,   "customer_metrics"),
+        (PG_SCHEMA_GOLD,   "product_metrics"),
+        (PG_SCHEMA_GOLD,   "monthly_sales"),
+        (PG_SCHEMA_CDC,    "kafka_events"),
     ]
-    print(f"\n-- Table row counts (schema: {PG_SCHEMA}) ----------")
-    for t in tables:
-        cur.execute(f"SELECT COUNT(*) FROM {PG_SCHEMA}.{t}")
+    print("\n-- Table row counts ------------------------------------------")
+    for schema, table in tables_by_schema:
+        cur.execute(f"SELECT COUNT(*) FROM {schema}.{table}")
         count = cur.fetchone()[0]
-        print(f"  {t:<25} {count:>6} rows")
+        print(f"  [{schema:<6}] {table:<25} {count:>6} rows")
 
 
 def show_recent_events(cur):
     print("\n-- Last 5 Kafka events --------------------------")
     cur.execute(f"""
         SELECT collection, operation_type, event_ts
-        FROM {PG_SCHEMA}.kafka_events
+        FROM {PG_SCHEMA_CDC}.kafka_events
         ORDER BY cluster_time DESC
         LIMIT 5
     """)
@@ -60,7 +64,7 @@ def show_recent_product_changes(cur):
     print("\n-- Latest products in Silver ---------------------")
     cur.execute(f"""
         SELECT product_id, product_name, category, price
-        FROM {PG_SCHEMA}.products
+        FROM {PG_SCHEMA_SILVER}.products
         ORDER BY product_id DESC
         LIMIT 5
     """)
@@ -79,7 +83,7 @@ def semantic_search(cur, query: str):
         EXPLAIN ANALYZE
         SELECT product_id, product_name, category, price,
                1 - (embedding <=> %s::vector) AS similarity
-        FROM {PG_SCHEMA}.products_vectors
+        FROM {PG_SCHEMA_SILVER}.products_vectors
         ORDER BY embedding <=> %s::vector
         LIMIT 5
     """
@@ -92,7 +96,7 @@ def semantic_search(cur, query: str):
     search_sql = f"""
         SELECT product_name, category, price,
                round((1 - (embedding <=> %s::vector))::numeric, 4) AS similarity
-        FROM {PG_SCHEMA}.products_vectors
+        FROM {PG_SCHEMA_SILVER}.products_vectors
         ORDER BY embedding <=> %s::vector
         LIMIT 5
     """
