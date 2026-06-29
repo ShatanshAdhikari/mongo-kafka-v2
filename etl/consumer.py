@@ -107,7 +107,11 @@ def flush_to_bronze(event_buffer: list) -> None:
         log.info("Flushed %d %s events -> %s", len(events), collection, out_path)
 
 
-def run_consumer(batch_mode: bool = False, batch_timeout_seconds: int = 60) -> None:
+def run_consumer(
+    batch_mode: bool = False,
+    batch_timeout_seconds: int = 60,
+    auto_transform_interval: int = 0,
+) -> None:
     consumer = KafkaConsumer(
         *KAFKA_TOPICS,
         bootstrap_servers=KAFKA_BROKERS,
@@ -119,14 +123,20 @@ def run_consumer(batch_mode: bool = False, batch_timeout_seconds: int = 60) -> N
 
     log.info("Consumer started. Topics: %s", KAFKA_TOPICS)
     if batch_mode:
-        log.info("Batch mode: running for %ds", batch_timeout_seconds)
+        log.info("Batch mode: drain until empty or %ds timeout", batch_timeout_seconds)
+    if auto_transform_interval > 0:
+        log.info("Auto-transform: every %ds", auto_transform_interval)
 
     event_buffer: list = []
     last_flush = time.time()
+    last_transform = time.time()
     start_time = time.time()
 
     try:
         while True:
+            if batch_mode and is_kafka_drained(consumer):
+                log.info("Kafka fully drained — batch complete")
+                break
             if batch_mode and (time.time() - start_time) >= batch_timeout_seconds:
                 log.info("Batch timeout reached")
                 break
@@ -151,6 +161,13 @@ def run_consumer(batch_mode: bool = False, batch_timeout_seconds: int = 60) -> N
                 event_buffer.clear()
                 last_flush = time.time()
 
+                if auto_transform_interval > 0 and (time.time() - last_transform) >= auto_transform_interval:
+                    from etl.transform import run_transform
+                    from etl.load import run_load
+                    run_transform()
+                    run_load()
+                    last_transform = time.time()
+
     except KeyboardInterrupt:
         log.info("Interrupted by user")
     finally:
@@ -159,6 +176,18 @@ def run_consumer(batch_mode: bool = False, batch_timeout_seconds: int = 60) -> N
             consumer.commit()
         consumer.close()
         log.info("Consumer closed")
+
+
+def is_kafka_drained(consumer: KafkaConsumer) -> bool:
+    assignment = consumer.assignment()
+    if not assignment:
+        return False
+    for tp in assignment:
+        end_offset = consumer.end_offsets([tp])[tp]
+        current    = consumer.position(tp)
+        if current < end_offset:
+            return False
+    return True
 
 
 def _save_positions(consumer: KafkaConsumer) -> None:
