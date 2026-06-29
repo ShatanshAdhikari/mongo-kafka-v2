@@ -49,3 +49,6 @@ USE_SNOWFLAKE       = os.getenv("USE_SNOWFLAKE", "false").lower() == "true"
 # ── Vector embeddings ─────────────────────────────────────────────────
 EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
 PG_VECTOR_DIM   = int(os.getenv("PG_VECTOR_DIM", "384"))
+
+# ── PostgreSQL schema (separates V2 tables from V1 in Metabase) ───────
+PG_SCHEMA = "mongo_kafka_v2"

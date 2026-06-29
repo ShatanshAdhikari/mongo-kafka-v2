@@ -11,15 +11,20 @@ import argparse
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import psycopg2
-from etl.config import DB_CONFIG
+from etl.config import DB_CONFIG, PG_SCHEMA
 
 
 def get_conn():
     c = DB_CONFIG
-    return psycopg2.connect(
+    conn = psycopg2.connect(
         host=c["host"], port=c["port"],
         dbname=c["dbname"], user=c["user"], password=c["password"],
     )
+    # Default search path to V2 schema so unqualified table names resolve correctly
+    with conn.cursor() as cur:
+        cur.execute(f"SET search_path TO {PG_SCHEMA}, public")
+    conn.commit()
+    return conn
 
 
 def show_row_counts(cur):
@@ -28,18 +33,18 @@ def show_row_counts(cur):
         "customer_metrics", "product_metrics", "monthly_sales",
         "products_vectors", "customers_vectors", "kafka_events",
     ]
-    print("\n-- Table row counts -----------------------------")
+    print(f"\n-- Table row counts (schema: {PG_SCHEMA}) ----------")
     for t in tables:
-        cur.execute(f"SELECT COUNT(*) FROM {t}")
+        cur.execute(f"SELECT COUNT(*) FROM {PG_SCHEMA}.{t}")
         count = cur.fetchone()[0]
         print(f"  {t:<25} {count:>6} rows")
 
 
 def show_recent_events(cur):
     print("\n-- Last 5 Kafka events --------------------------")
-    cur.execute("""
+    cur.execute(f"""
         SELECT collection, operation_type, event_ts
-        FROM kafka_events
+        FROM {PG_SCHEMA}.kafka_events
         ORDER BY cluster_time DESC
         LIMIT 5
     """)
@@ -53,9 +58,9 @@ def show_recent_events(cur):
 
 def show_recent_product_changes(cur):
     print("\n-- Latest products in Silver ---------------------")
-    cur.execute("""
+    cur.execute(f"""
         SELECT product_id, product_name, category, price
-        FROM products
+        FROM {PG_SCHEMA}.products
         ORDER BY product_id DESC
         LIMIT 5
     """)
@@ -70,12 +75,11 @@ def semantic_search(cur, query: str):
     model = SentenceTransformer("all-MiniLM-L6-v2")
     embedding = model.encode(query).tolist()
 
-    # EXPLAIN ANALYZE to show index usage
-    explain_sql = """
+    explain_sql = f"""
         EXPLAIN ANALYZE
         SELECT product_id, product_name, category, price,
                1 - (embedding <=> %s::vector) AS similarity
-        FROM products_vectors
+        FROM {PG_SCHEMA}.products_vectors
         ORDER BY embedding <=> %s::vector
         LIMIT 5
     """
@@ -85,11 +89,10 @@ def semantic_search(cur, query: str):
     for row in plan:
         print(f"    {row[0]}")
 
-    # Actual results
-    search_sql = """
+    search_sql = f"""
         SELECT product_name, category, price,
                round((1 - (embedding <=> %s::vector))::numeric, 4) AS similarity
-        FROM products_vectors
+        FROM {PG_SCHEMA}.products_vectors
         ORDER BY embedding <=> %s::vector
         LIMIT 5
     """
