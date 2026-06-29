@@ -117,6 +117,7 @@ def clean_customers_from_events() -> pd.DataFrame:
     if "customer_id" in df.columns:
         df = df.drop(columns=["customer_id"])
     df = df.rename(columns={"_id": "customer_id"})
+    df["customer_id"] = df["customer_id"].astype(str)
 
     df["email"]      = df["email"].astype(str).str.lower().str.strip()
     df["first_name"] = df["first_name"].astype(str).str.strip().str.title()
@@ -140,6 +141,7 @@ def clean_products_from_events() -> pd.DataFrame:
     if "product_id" in df.columns:
         df = df.drop(columns=["product_id"])
     df = df.rename(columns={"_id": "product_id"})
+    df["product_id"] = df["product_id"].astype(str)
     df["product_name"] = df["product_name"].astype(str).str.strip()
     df["category"]     = df.get("category", pd.Series(dtype=str)).fillna("Uncategorized").astype(str).str.strip().str.title()
     df["price"]        = pd.to_numeric(df["price"], errors="coerce")
@@ -161,6 +163,8 @@ def clean_orders_from_events() -> pd.DataFrame:
     if "order_id" in df.columns:
         df = df.drop(columns=["order_id"])
     df = df.rename(columns={"_id": "order_id"})
+    df["order_id"]    = df["order_id"].astype(str)
+    df["customer_id"] = df["customer_id"].astype(str)
     df["order_date"]   = pd.to_datetime(df["order_date"], errors="coerce", utc=True)
     df["total_amount"] = pd.to_numeric(df["total_amount"], errors="coerce").fillna(0)
     df = df[df["total_amount"] >= 0]
@@ -181,6 +185,9 @@ def clean_order_items_from_events() -> pd.DataFrame:
     if "order_item_id" in df.columns:
         df = df.drop(columns=["order_item_id"])
     df = df.rename(columns={"_id": "order_item_id"})
+    df["order_item_id"] = df["order_item_id"].astype(str)
+    df["order_id"]      = df["order_id"].astype(str)
+    df["product_id"]    = df["product_id"].astype(str)
     df["quantity"]   = pd.to_numeric(df["quantity"],   errors="coerce").fillna(0).astype(int)
     df["unit_price"] = pd.to_numeric(df["unit_price"], errors="coerce").fillna(0)
     df = df[(df["quantity"] > 0) & (df["unit_price"] > 0)]
@@ -202,6 +209,8 @@ def clean_payments_from_events() -> pd.DataFrame:
     if "payment_id" in df.columns:
         df = df.drop(columns=["payment_id"])
     df = df.rename(columns={"_id": "payment_id"})
+    df["payment_id"] = df["payment_id"].astype(str)
+    df["order_id"]   = df["order_id"].astype(str)
     df["payment_method"] = df.get("payment_method", pd.Series(dtype=str)).fillna("Unknown").astype(str).str.strip().str.title()
     df["payment_amount"] = pd.to_numeric(df["payment_amount"], errors="coerce").fillna(0)
     df["payment_date"]   = pd.to_datetime(df["payment_date"], errors="coerce", utc=True)

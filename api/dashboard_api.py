@@ -66,6 +66,7 @@ def _get_pg():
             host=c["host"], port=c["port"],
             dbname=c["dbname"], user=c["user"], password=c["password"],
         )
+        _pg_conn.autocommit = True
         register_vector(_pg_conn)
     return _pg_conn
 
@@ -96,6 +97,23 @@ def _to_json(doc) -> dict:
 
 def _encode(q: str):
     return _model.encode(q).tolist()
+
+
+def _match_score(q: str, primary: str, secondary: str = "") -> float:
+    ql = q.lower().strip()
+    p  = primary.lower().strip()
+    s  = secondary.lower().strip()
+    if not ql:
+        return 1.0
+    if p == ql or f"{p} {s}".strip() == ql:
+        return 1.0
+    if p.startswith(ql):
+        return round(min(0.5 + 0.5 * len(ql) / max(len(p), 1), 0.99), 2)
+    if s.startswith(ql):
+        return round(min(0.4 + 0.4 * len(ql) / max(len(s), 1), 0.80), 2)
+    if ql in p or ql in s:
+        return 0.55
+    return 0.35
 
 
 def _vec_search(table: str, cols: str, limit: int, emb) -> list:
@@ -251,7 +269,7 @@ async def pipeline_run(
             await proc.wait()
             yield f"data: {json.dumps(f'[EXIT] code={proc.returncode}')}\n\n"
         except Exception as exc:
-            yield f"data: {json.dumps(f'[ERROR] {exc}')}\n\n"
+            yield f"data: {json.dumps(f'[ERROR] {type(exc).__name__}: {exc!r}')}\n\n"
         yield "data: __DONE__\n\n"
 
     return StreamingResponse(
@@ -288,11 +306,15 @@ def ac_products(q: str = Query(""), limit: int = Query(8, le=20)):
     with conn.cursor() as cur:
         cur.execute(
             f"SELECT product_id, product_name, category, price FROM {PG_SCHEMA_SILVER}.products"
-            " WHERE product_name ILIKE %s ORDER BY product_name LIMIT %s",
-            (f"%{q}%", limit),
+            " WHERE product_name ILIKE %s"
+            " ORDER BY CASE WHEN product_name ILIKE %s THEN 0 ELSE 1 END, product_name LIMIT %s",
+            (f"%{q}%", f"{q}%", limit),
         )
         cols = [d[0] for d in cur.description]
-        return [dict(zip(cols, r)) for r in cur.fetchall()]
+        rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+        for row in rows:
+            row["score"] = _match_score(q, row.get("product_name", ""))
+        return rows
 
 
 @app.get("/api/autocomplete/customers")
@@ -305,11 +327,20 @@ def ac_customers(q: str = Query(""), limit: int = Query(8, le=20)):
             f"""SELECT customer_id, first_name||' '||last_name AS full_name, email, city
                 FROM {PG_SCHEMA_SILVER}.customers
                 WHERE first_name ILIKE %s OR last_name ILIKE %s OR email ILIKE %s OR city ILIKE %s
-                ORDER BY last_name LIMIT %s""",
-            (f"%{q}%",) * 4 + (limit,),
+                ORDER BY
+                    CASE WHEN first_name ILIKE %s THEN 0
+                         WHEN last_name  ILIKE %s THEN 1
+                         ELSE 2 END,
+                    last_name
+                LIMIT %s""",
+            (f"%{q}%",) * 4 + (f"{q}%", f"{q}%", limit),
         )
         cols = [d[0] for d in cur.description]
-        return [dict(zip(cols, r)) for r in cur.fetchall()]
+        rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+        for row in rows:
+            first, _, last = row.get("full_name", "").partition(" ")
+            row["score"] = _match_score(q, first, last)
+        return rows
 
 
 # ── Metabase sync ──────────────────────────────────────────────────────────
@@ -1011,7 +1042,7 @@ function switchSearch(type) {
 document.getElementById('srch-input').addEventListener('input', () => {
   const q = document.getElementById('srch-input').value.trim();
   clearTimeout(debTimer);
-  if (q.length < 2) { closeDd(); return; }
+  if (q.length < 1) { closeDd(); return; }
   debTimer = setTimeout(() => fetchSugs(q), 180);
 });
 
@@ -1031,11 +1062,12 @@ async function fetchSugs(q) {
   sugs = data.map(item => ({
     label: curSearch === 'products' ? item.product_name : item.full_name,
     meta:  curSearch === 'products' ? `${item.category} · $${parseFloat(item.price).toFixed(2)}` : `${item.city} · ${item.email}`,
+    score: item.score != null ? item.score : null,
   }));
   kbdI = -1;
   const dd = document.getElementById('srch-dd');
   if (!sugs.length) { dd.classList.remove('open'); return; }
-  dd.innerHTML = sugs.map((s,i) => `<div class="sug-item" onmousedown="selSug(${i})"><span>${esc(s.label)}</span><span style="color:#64748b;font-size:.75rem">${esc(s.meta)}</span></div>`).join('');
+  dd.innerHTML = sugs.map((s,i) => `<div class="sug-item" onmousedown="selSug(${i})"><span>${esc(s.label)}</span><div style="display:flex;align-items:center;gap:8px"><span style="color:#64748b;font-size:.75rem">${esc(s.meta)}</span>${s.score!=null?`<span style="color:#4f8ef7;font-size:.72rem;font-weight:700;flex-shrink:0">${s.score}</span>`:''}</div></div>`).join('');
   dd.classList.add('open');
 }
 

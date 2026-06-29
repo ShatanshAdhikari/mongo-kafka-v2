@@ -68,6 +68,17 @@ def load_duckdb() -> None:
     print(f"[LOAD] DuckDB updated -> {DUCKDB_PATH}")
 
 
+def _upsert_table(df: pd.DataFrame, table_name: str, schema: str, engine) -> None:
+    """DELETE then INSERT — uses ROW EXCLUSIVE only, never conflicts with dashboard SELECT queries."""
+    with engine.begin() as conn:
+        exists = conn.execute(text(
+            "SELECT 1 FROM information_schema.tables WHERE table_schema=:s AND table_name=:t"
+        ), {"s": schema, "t": table_name}).fetchone()
+        if exists:
+            conn.execute(text(f'DELETE FROM {schema}."{table_name}"'))
+    df.to_sql(table_name, engine, schema=schema, if_exists="append", index=False)
+
+
 def load_postgres() -> None:
     print(f"[LOAD] Loading Gold datasets into PostgreSQL (schema: {PG_SCHEMA_GOLD})...")
     c = DB_CONFIG
@@ -79,7 +90,7 @@ def load_postgres() -> None:
     for table_name, filename in GOLD_TABLES.items():
         parquet_path = os.path.join(GOLD_DIR, filename)
         df = pd.read_parquet(parquet_path)
-        df.to_sql(table_name, engine, schema=PG_SCHEMA_GOLD, if_exists="replace", index=False)
+        _upsert_table(df, table_name, PG_SCHEMA_GOLD, engine)
         print(f"  {table_name}: {len(df)} rows loaded")
 
     print("[LOAD] PostgreSQL gold tables updated.")
@@ -133,7 +144,7 @@ def load_postgres_silver() -> None:
             print(f"  {table_name}: parquet not found — skipping")
             continue
         df = pd.read_parquet(parquet_path)
-        df.to_sql(table_name, engine, schema=PG_SCHEMA_SILVER, if_exists="replace", index=False)
+        _upsert_table(df, table_name, PG_SCHEMA_SILVER, engine)
         print(f"  {table_name}: {len(df)} rows loaded")
     print("[LOAD] PostgreSQL silver tables updated.")
 
@@ -323,7 +334,7 @@ def load_kafka_events() -> None:
         f"postgresql+psycopg2://{c['user']}:{c['password']}@{c['host']}:{c['port']}/{c['dbname']}"
     )
     _ensure_schemas(engine)
-    df.to_sql("kafka_events", engine, schema=PG_SCHEMA_CDC, if_exists="replace", index=False)
+    _upsert_table(df, "kafka_events", PG_SCHEMA_CDC, engine)
     print(f"  kafka_events: {len(df)} rows loaded")
     print("[LOAD] Kafka events table updated.")
 

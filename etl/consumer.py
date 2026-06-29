@@ -24,6 +24,7 @@ from etl.config import (
     KAFKA_AUTO_OFFSET_RESET,
     KAFKA_BROKERS,
     KAFKA_GROUP_ID,
+    KAFKA_TOPICS,
     MONGO_DB,
 )
 
