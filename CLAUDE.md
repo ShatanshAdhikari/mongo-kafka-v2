@@ -73,8 +73,8 @@ V2 of an original pipeline in `MONGO_KAFKA` (kept untouched as reference).
 ## Quick Commands
 
 ```bash
-# Start services
-docker compose -f docker/docker-compose.yml up -d --build
+# Start services (--env-file needed so PG_PASSWORD resolves from project root)
+docker compose -f docker/docker-compose.yml --env-file .env up -d --build
 
 # Check connector
 curl http://localhost:8083/connectors/mongo-sales-source/status

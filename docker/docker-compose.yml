@@ -1,4 +1,4 @@
-version: "3.8"
+name: mongo_kafka_v2
 
 services:
 
@@ -50,7 +50,9 @@ services:
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
 
   kafka-connect:
-    build: .
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
     container_name: kafka-connect
     depends_on: [kafka]
     ports:
@@ -76,6 +78,8 @@ services:
     container_name: postgres
     ports:
       - "5432:5432"
+    env_file:
+      - ../.env
     environment:
       POSTGRES_DB: sales_db
       POSTGRES_USER: postgres
