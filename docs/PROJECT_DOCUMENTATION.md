@@ -10,9 +10,10 @@
 7. [Metabase Setup](#7-metabase-setup)
 8. [Q&A — Questions Asked During the Build](#8-qa--questions-asked-during-the-build)
 9. [Semantic Search API](#9-semantic-search-api)
-10. [Running Everything Together — Step by Step](#10-running-everything-together--step-by-step)
-11. [POC & Production Guide](poc.md)
-12. [What's Left To Do](#12-whats-left-to-do)
+10. [Pipeline Dashboard](#10-pipeline-dashboard)
+11. [Running Everything Together — Step by Step](#11-running-everything-together--step-by-step)
+12. [POC & Production Guide](poc.md)
+13. [What's Left To Do](#13-whats-left-to-do)
 
 ---
 
@@ -28,6 +29,7 @@ An **event-driven ELT pipeline** (V2) with semantic search for admin-side querie
 | **CDC audit log** | `kafka_events` — full log of every MongoDB change event |
 | **pgvector** | 384-dim embeddings for products and customers, HNSW cosine index |
 | **Semantic Search API** | FastAPI at `localhost:8000` — autocomplete + semantic search + browser UI |
+| **Pipeline Dashboard** | FastAPI at `localhost:8001` — MongoDB CRUD, pipeline runner with live log, Kafka event feed, semantic search, Metabase sync |
 | **Metabase** | Three schema groups: `silver`, `gold`, `cdc` |
 | **Monitor script** | `scripts/monitor.py` — row counts, recent events, semantic search CLI |
 
@@ -509,7 +511,69 @@ curl "http://localhost:8000/search/customers?q=john+seattle&limit=3"
 
 ---
 
-## 10. Running Everything Together — Step by Step
+## 10. Pipeline Dashboard
+
+A unified FastAPI web UI (`api/dashboard_api.py`) that combines MongoDB data management, pipeline control, live event monitoring, and semantic search into a single browser interface.
+
+### Start
+
+```bash
+python -m uvicorn api.dashboard_api:app --reload --port 8001
+```
+
+Then open `http://localhost:8001`.
+
+### Pages
+
+**Home**
+- Pipeline architecture diagram showing all 9 stages: MongoDB Atlas → Kafka Connect → Kafka Topics → Consumer → Bronze Parquet → Transform → Silver/Gold → PostgreSQL → Metabase
+- Green status dots on each stage pulse automatically when new Kafka events are detected
+- Row count cards for all tables across `silver`, `gold`, and `cdc` schemas, auto-refreshed every 8 seconds
+- Recent Kafka events table showing operation type, collection, document key, and changed fields
+
+**Data Manager**
+- Tabs for each of the 5 collections: Customers, Products, Orders, Order Items, Payments
+- Reads live documents directly from MongoDB Atlas
+- Insert new documents via a schema-appropriate form modal
+- Edit existing documents — changes are sent as `$set` updates
+- Delete documents with a confirmation prompt
+- Each write to MongoDB triggers a Kafka change event automatically; the flow diagram dots pulse to confirm
+
+**Pipeline Runner**
+- Mode selector: Batch (consume for N seconds then transform + load), Transform Only (re-run from existing Bronze), Streaming (continuous consumer with optional auto-transform interval)
+- Live SSE log console — streams `stdout` from `main.py` in real time, color-coded by stage
+- Stage dots pulse as each phase of the pipeline runs
+
+**Admin & Search**
+- Row count breakdown by schema (Silver / Gold / CDC)
+- Metabase sync button — calls the Metabase REST API to trigger a schema sync and rescan (requires `METABASE_URL`, `METABASE_USER`, `METABASE_PASSWORD`, `METABASE_DB_ID` in `.env`)
+- Semantic search with typeahead autocomplete for Products and Customers, backed by the same pgvector engine as `search_api.py`
+
+### API Endpoints
+
+| Method | Endpoint | Description |
+|---|---|---|
+| `GET` | `/api/health` | Service status for API, PostgreSQL, MongoDB |
+| `GET` | `/api/stats` | Row counts for all 9 tables across silver/gold/cdc |
+| `GET` | `/api/kafka/events?limit=50` | Recent CDC events from `cdc.kafka_events` |
+| `GET` | `/api/mongo/{collection}` | List documents from MongoDB Atlas |
+| `POST` | `/api/mongo/{collection}` | Insert a new document |
+| `PUT` | `/api/mongo/{collection}/{id}` | Update a document by `_id` |
+| `DELETE` | `/api/mongo/{collection}/{id}` | Delete a document by `_id` |
+| `GET` | `/api/pipeline/run?mode=batch&timeout=60` | SSE stream of pipeline stdout |
+| `GET` | `/api/search/products?q=...` | Semantic product search |
+| `GET` | `/api/search/customers?q=...` | Semantic customer search |
+| `GET` | `/api/autocomplete/products?q=...` | Fast ILIKE prefix suggestions |
+| `GET` | `/api/autocomplete/customers?q=...` | Fast ILIKE prefix suggestions |
+| `POST` | `/api/metabase/sync` | Trigger Metabase schema sync + rescan |
+
+### Relationship to search_api.py
+
+`search_api.py` (port 8000) remains a standalone semantic search API. The dashboard (`dashboard_api.py`, port 8001) re-implements the same search logic internally and adds MongoDB CRUD, pipeline execution, and system monitoring on top. Both can run simultaneously.
+
+---
+
+## 11. Running Everything Together — Step by Step
 
 ### Prerequisites (one-time setup)
 These steps only need to be done once on a fresh machine.
@@ -567,14 +631,17 @@ python scripts/monitor.py
 ```
 Shows row counts across all Silver, Gold, and CDC tables.
 
-**Step 4 — Start the search API**
+**Step 4 — Start the Pipeline Dashboard** *(recommended — includes search, CRUD, and pipeline runner)*
+```bash
+python -m uvicorn api.dashboard_api:app --reload --port 8001
+```
+
+Go to `http://localhost:8001` in your browser.
+
+**Step 5 — Start the standalone Search API** *(optional — only needed if using search_api.py directly)*
 ```bash
 python -m uvicorn api.search_api:app --reload --port 8000
 ```
-
-**Step 5 — Open the search UI**
-
-Go to `http://localhost:8000` in your browser.
 
 **Step 6 — Open Metabase** *(optional)*
 
@@ -588,13 +655,14 @@ Go to `http://localhost:3000`. Click **Admin → Databases → Sales Analytics �
 |---|---|---|
 | Kafka Connect API | `http://localhost:8083` | Docker |
 | PostgreSQL | `localhost:5432` | Docker |
-| Semantic Search UI | `http://localhost:8000` | `uvicorn api.search_api:app` |
-| Swagger / API docs | `http://localhost:8000/docs` | `uvicorn api.search_api:app` |
+| Pipeline Dashboard | `http://localhost:8001` | `uvicorn api.dashboard_api:app --port 8001` |
+| Semantic Search UI | `http://localhost:8000` | `uvicorn api.search_api:app --port 8000` |
+| Swagger / API docs | `http://localhost:8000/docs` | `uvicorn api.search_api:app --port 8000` |
 | Metabase | `http://localhost:3000` | Separate Docker container |
 
 ---
 
-## 12. What's Left To Do
+## 13. What's Left To Do
 
 ### High priority
 
@@ -611,10 +679,10 @@ Tables are visible in Metabase under the `silver`, `gold`, and `cdc` schemas but
 - Build a customer table using `silver.customers`
 - Build an event log view using `cdc.kafka_events`
 
-**Search API startup**
-The search API must be started manually every session with `uvicorn`. It has no persistent process.
-- Add a Windows Task Scheduler entry to start `uvicorn api.search_api:app --port 8000` on login
-- Or add it to `run_pipeline.bat` so it starts alongside the pipeline
+**Dashboard / Search API startup**
+Both APIs must be started manually each session. Neither has a persistent process.
+- Add Windows Task Scheduler entries to start `uvicorn api.dashboard_api:app --port 8001` and `uvicorn api.search_api:app --port 8000` on login
+- Or add both to a `run_all.bat` startup script
 
 ---
 
@@ -670,8 +738,9 @@ The same query re-encodes the vector on every request. Adding a simple in-memory
 | Semantic Search API (FastAPI) | Done |
 | Autocomplete dropdown UI | Done |
 | `scripts/monitor.py` | Done |
-| Documentation updated | Done |
 | `docs/poc.md` with production guide | Done |
+| Pipeline Dashboard (`api/dashboard_api.py`) | Done |
+| Documentation updated | Done |
 
 ---
 
