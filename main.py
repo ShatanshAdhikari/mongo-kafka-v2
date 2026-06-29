@@ -10,9 +10,9 @@ Usage:
 import argparse
 import time
 
-from consumer import run_consumer
-from transform import run_transform
-from load import run_load
+from etl.consumer import run_consumer
+from etl.transform import run_transform
+from etl.load import run_load
 
 
 def main():

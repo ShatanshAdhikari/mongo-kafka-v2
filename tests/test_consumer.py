@@ -2,7 +2,7 @@ import json
 import sys, os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from consumer import parse_kafka_message
+from etl.consumer import parse_kafka_message
 
 
 def _encode(obj: dict) -> bytes:

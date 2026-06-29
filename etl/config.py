@@ -24,7 +24,7 @@ KAFKA_TOPICS            = [f"mongo.{MONGO_DB}.{c}" for c in COLLECTIONS]
 KAFKA_AUTO_OFFSET_RESET = "earliest"
 
 # ── Data lake paths ───────────────────────────────────────────────────
-BASE_DIR   = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR   = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BRONZE_DIR = os.path.join(BASE_DIR, "data_lake", "bronze")
 SILVER_DIR = os.path.join(BASE_DIR, "data_lake", "silver")
 GOLD_DIR   = os.path.join(BASE_DIR, "data_lake", "gold")

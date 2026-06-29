@@ -17,8 +17,8 @@ from datetime import datetime, timezone
 import pandas as pd
 from kafka import KafkaConsumer
 
-from checkpoints import save_kafka_offsets
-from config import (
+from etl.checkpoints import save_kafka_offsets
+from etl.config import (
     BRONZE_DIR,
     KAFKA_AUTO_OFFSET_RESET,
     KAFKA_BROKERS,

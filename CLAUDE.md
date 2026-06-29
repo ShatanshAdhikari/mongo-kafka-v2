@@ -18,13 +18,13 @@ V2 of an original pipeline in `MONGO_KAFKA` (kept untouched as reference).
 | File | What changes |
 |---|---|
 | `.env` | `MONGO_URI` → Atlas `+srv`; add `EMBEDDING_MODEL`, `PG_VECTOR_DIM` |
-| `config.py` | Add `EMBEDDING_MODEL`, `PG_VECTOR_DIM` |
-| `connector_config.json` | Atlas URI; `startup.mode: copy_existing`; `errors.tolerance: none` |
-| `docker-compose.yml` | Comment out mongo services; add pgvector postgres + volume |
+| `etl/config.py` | Add `EMBEDDING_MODEL`, `PG_VECTOR_DIM` |
+| `scripts/connector_config.json` | Atlas URI; `startup.mode: copy_existing`; `errors.tolerance: none` |
+| `docker/docker-compose.yml` | Comment out mongo services; add pgvector postgres + volume |
 | `requirements.txt` | Add `pgvector>=0.3.0`, `sentence-transformers>=2.7.0` |
-| `load.py` | Add `SILVER_TABLES`, `_sentence_model`, `load_postgres_silver()`, `_setup_vector_schema()`, `load_postgres_vectors()`, update `run_load()` |
+| `etl/load.py` | Add `SILVER_TABLES`, `_sentence_model`, `load_postgres_silver()`, `_setup_vector_schema()`, `load_postgres_vectors()`, update `run_load()` |
 
-**NOT changed:** `consumer.py`, `transform.py`, `main.py`, `schema_handler.py`, `checkpoints.py`, `seed_mongo.py`
+**NOT changed:** `etl/consumer.py`, `etl/transform.py`, `main.py`, `etl/schema_handler.py`, `etl/checkpoints.py`, `scripts/seed_mongo.py`
 
 ## Hard Rules
 
@@ -47,12 +47,12 @@ V2 of an original pipeline in `MONGO_KAFKA` (kept untouched as reference).
 ## Completed (2026-06-28)
 
 - [x] `.env` — Atlas URI + embedding vars set
-- [x] `config.py` — `EMBEDDING_MODEL`, `PG_VECTOR_DIM` added
-- [x] `connector_config.json` — Atlas URI, `startup.mode: copy_existing`, `errors.tolerance: none`
-- [x] `docker-compose.yml` — local mongo commented out, pgvector postgres added
+- [x] `etl/config.py` — `EMBEDDING_MODEL`, `PG_VECTOR_DIM` added
+- [x] `scripts/connector_config.json` — Atlas URI, `startup.mode: copy_existing`, `errors.tolerance: none`
+- [x] `docker/docker-compose.yml` — local mongo commented out, pgvector postgres added
 - [x] `requirements.txt` — `pgvector>=0.3.0`, `sentence-transformers>=2.7.0` added
-- [x] `load.py` — `load_postgres_silver()`, `load_postgres_vectors()`, `_setup_vector_schema()` implemented
-- [x] `seed_atlas.py` — Atlas-compatible seed script (reads Silver Parquet, no directConnection)
+- [x] `etl/load.py` — `load_postgres_silver()`, `load_postgres_vectors()`, `_setup_vector_schema()` implemented
+- [x] `scripts/seed_atlas.py` — Atlas-compatible seed script (reads Silver Parquet, no directConnection)
 - [x] End-to-end pipeline verified: 21 customers, 15 products, 30 orders, 57 order_items, 30 payments in PostgreSQL + pgvector
 
 ## Pending Work
@@ -74,10 +74,16 @@ V2 of an original pipeline in `MONGO_KAFKA` (kept untouched as reference).
 
 ```bash
 # Start services
-docker compose up -d --build
+docker compose -f docker/docker-compose.yml up -d --build
 
 # Check connector
 curl http://localhost:8083/connectors/mongo-sales-source/status
+
+# Register connector
+python scripts/register_connector.py
+
+# Seed Atlas from Silver Parquet
+python scripts/seed_atlas.py
 
 # Run pipeline
 python main.py
@@ -88,9 +94,9 @@ python main.py --streaming --auto-transform 300
 
 ## Reference Files
 
-- `AGENT.md` — full step-by-step V2 implementation with code snippets
-- `CONTEXT.md` — original architecture spec, race condition rules, schema specs
-- `fixes.md` — lag analysis and near real-time upgrade fixes
-- `pipeline_lag_analysis.md` — detailed root cause analysis for XUNO lag
-- `mongodb_kafka_pipeline.md` — architecture guide, NoSQL→SQL challenges, glossary
-- `PROJECT_DOCUMENTATION.md` — build history, errors hit and fixed, Metabase setup
+- `docs/AGENT.md` — full step-by-step V2 implementation with code snippets
+- `docs/CONTEXT.md` — original architecture spec, race condition rules, schema specs
+- `docs/fixes.md` — lag analysis and near real-time upgrade fixes
+- `docs/pipeline_lag_analysis.md` — detailed root cause analysis for XUNO lag
+- `docs/mongodb_kafka_pipeline.md` — architecture guide, NoSQL→SQL challenges, glossary
+- `docs/PROJECT_DOCUMENTATION.md` — build history, errors hit and fixed, Metabase setup

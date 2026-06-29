@@ -5,8 +5,8 @@ import os
 
 import pandas as pd
 
-from config import BRONZE_DIR, GOLD_DIR, SILVER_DIR
-from schema_handler import (
+from etl.config import BRONZE_DIR, GOLD_DIR, SILVER_DIR
+from etl.schema_handler import (
     apply_delete_markers,
     enforce_schema,
     flatten_document,

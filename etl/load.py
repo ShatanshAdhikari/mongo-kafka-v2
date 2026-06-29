@@ -5,7 +5,7 @@ import duckdb
 import pandas as pd
 from sqlalchemy import create_engine
 
-from config import (
+from etl.config import (
     BRONZE_DIR,
     DB_CONFIG,
     DUCKDB_PATH,

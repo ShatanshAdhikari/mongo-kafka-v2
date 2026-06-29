@@ -8,21 +8,26 @@ Usage:
 """
 import argparse
 import json
+import os
 import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import requests
 from dotenv import load_dotenv
 
-from config import MONGO_URI
+from etl.config import MONGO_URI
 
 CONNECT_URL = "http://localhost:8083/connectors"
 CONNECTOR_NAME = "mongo-sales-source"
 
 
 def load_config() -> dict:
-    with open("connector_config.json") as f:
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "connector_config.json")) as f:
         config = json.load(f)
-    config["config"]["connection.uri"] = MONGO_URI
+    # Connector URI must not include the database path — strip /sales_db if present
+    uri = MONGO_URI.split("/sales_db")[0].split("?")[0]
+    uri += "/?retryWrites=true&w=majority"
+    config["config"]["connection.uri"] = uri
     return config
 
 

@@ -9,10 +9,14 @@ No PostgreSQL dependency — uses the existing data_lake/silver/ files directly.
 - Drops Silver-internal columns (_deleted, _deleted_at) before inserting.
 - Uses the domain ID column as MongoDB _id so IDs stay consistent.
 """
+import os
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 import pandas as pd
 from pymongo import MongoClient
 
-from config import COLLECTIONS, MONGO_DB, MONGO_URI, SILVER_DIR
+from etl.config import COLLECTIONS, MONGO_DB, MONGO_URI, SILVER_DIR
 
 SILVER_FILES = {
     "customers":   "customers_clean.parquet",
@@ -59,8 +63,6 @@ def seed_collection(mongo_db, name: str, docs: list) -> None:
 
 
 def main():
-    import os
-
     print("[SEED] Connecting to MongoDB Atlas...")
     client = MongoClient(MONGO_URI)
     client.admin.command("ping")

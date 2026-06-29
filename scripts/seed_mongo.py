@@ -8,13 +8,17 @@ MongoDB sales_db as documents.
 
 Run once after `docker compose up -d` and replica-set init.
 """
+import os
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 from decimal import Decimal
 
 import pandas as pd
 from sqlalchemy import create_engine
 from pymongo import MongoClient
 
-from config import DB_CONFIG, MONGO_URI, MONGO_DB, COLLECTIONS
+from etl.config import DB_CONFIG, MONGO_URI, MONGO_DB, COLLECTIONS
 
 # PostgreSQL column that becomes MongoDB _id for each collection
 ID_COLUMNS = {

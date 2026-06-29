@@ -1,7 +1,7 @@
 import json
 import os
 
-from config import CHECKPOINT_DIR, OFFSET_FILE, RESUME_TOKEN_FILE
+from etl.config import CHECKPOINT_DIR, OFFSET_FILE, RESUME_TOKEN_FILE
 
 
 def _ensure_dir() -> None:

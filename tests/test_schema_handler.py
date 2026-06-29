@@ -4,7 +4,7 @@ import pytest
 import sys, os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from schema_handler import (
+from etl.schema_handler import (
     flatten_document,
     normalize_bson_value,
     normalize_document,
