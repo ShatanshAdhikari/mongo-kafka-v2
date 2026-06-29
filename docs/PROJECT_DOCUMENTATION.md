@@ -324,6 +324,73 @@ MongoDB Live in Metabase IS real-time because Metabase queries MongoDB directly 
 
 ---
 
+---
+
+**Q: How do I check if data is loading into Metabase when I query/add/update in MongoDB Atlas?**
+
+The pipeline flow is:
+```
+MongoDB Atlas change → Kafka CDC (~1s) → run pipeline → PostgreSQL → Metabase refresh
+```
+
+**To verify end-to-end:**
+1. Make a change in Atlas — go to Browse Collections → `sales_db.products` → edit any document
+2. Run the pipeline: `python main.py`
+3. Run the monitor script to confirm the change arrived in PostgreSQL:
+   ```bash
+   python scripts/monitor.py
+   ```
+   The "Latest products in Silver" section will show the updated row.
+4. Open Metabase and click **Refresh** on your dashboard — the change will appear.
+
+**For continuous updates without manual trigger**, run streaming mode:
+```bash
+python main.py --streaming --auto-transform 60
+```
+This keeps the consumer running and automatically triggers transform + load every 60 seconds. Any change made in Atlas will appear in Metabase within ~60 seconds.
+
+The `monitor.py` script shows:
+- Row counts across all tables (Silver, Gold, pgvector, kafka_events)
+- The last 5 Kafka events received (collection, operation type, timestamp)
+- The latest rows in the products Silver table
+
+---
+
+**Q: How do I know if pgvector is helping in boosting the query speed?**
+
+pgvector provides two things: **semantic search** (finding similar items by meaning, not exact text) and **HNSW indexing** (fast approximate nearest-neighbour lookup at scale).
+
+**Semantic search demo** — run:
+```bash
+python scripts/monitor.py --search "wireless headphones"
+```
+This encodes the query into a 384-dimension vector using `all-MiniLM-L6-v2` and finds the most similar products by cosine distance. Even though "headphones" doesn't exist in the database, it returns the closest match:
+```
+0.4119  Wireless Mouse      Electronics   $29.99
+0.2179  Mechanical Keyboard Electronics   $89.99
+```
+A standard SQL `LIKE '%headphones%'` would return zero rows. That's the semantic understanding pgvector enables.
+
+**How to check if the HNSW index is being used** — the monitor prints the query plan:
+```
+-> Seq Scan on products_vectors  (actual time=0.007..0.013 rows=15)
+   Execution Time: 0.059 ms
+```
+Currently it shows a **sequential scan** — this is correct and expected. PostgreSQL's planner automatically skips indexes on small tables because scanning 15 rows sequentially is faster than traversing an index tree. The HNSW index activates automatically once the table reaches ~1,000+ rows, where it gives a 10–100x speedup over brute-force vector search.
+
+**To run a semantic similarity search directly in PostgreSQL:**
+```sql
+SELECT product_name, category, price,
+       round((1 - (embedding <=> '[...vector...]'::vector))::numeric, 4) AS similarity
+FROM products_vectors
+ORDER BY embedding <=> '[...vector...]'::vector
+LIMIT 10;
+```
+
+**The cosine distance operator `<=>` is provided by pgvector.** Without pgvector this query would not be possible at all — standard PostgreSQL has no vector type or distance operators. The HNSW index (`idx_products_vectors_hnsw`) will make this query fast at scale without changing the query syntax.
+
+---
+
 ## Key Commands Reference
 
 ```bash
