@@ -450,6 +450,86 @@ LIMIT 10;
 
 ---
 
+**Q: When should I use Batch, Transform Only, and Streaming?**
+
+**Batch** — the default, everyday mode.
+> You insert 3 new customers and update 2 products in the Data Manager, then want to see those changes reflected in Metabase dashboards.
+
+```
+Run Batch → consumes the Kafka events → Bronze → Silver → Gold → PostgreSQL
+```
+Use this whenever you've made changes in MongoDB and want them fully propagated end-to-end.
+
+```bash
+python main.py --timeout 60
+```
+
+**Transform Only** — when Bronze already has the data.
+> The pipeline crashed halfway through after consuming Kafka (Bronze files written, but Silver/Gold never ran). Or you manually edited a Silver Parquet file to fix bad data and want to reload PostgreSQL without re-consuming Kafka.
+
+```
+Run Transform Only → skips Kafka → reads existing Bronze → Silver → Gold → PostgreSQL
+```
+Use this to re-run the transform/load steps without touching Kafka offsets. Nothing new gets consumed from Kafka.
+
+```bash
+python main.py --transform-only
+```
+
+**Streaming** — continuous monitoring / near real-time.
+> You're demoing the pipeline live and want Metabase to reflect MongoDB changes within minutes rather than manually running Batch each time. Or you're watching for a high volume of incoming events over a long period.
+
+```
+Streaming → stays connected to Kafka indefinitely → Bronze on every flush
+            (+ auto-transform every N seconds if enabled → Silver → Gold → PostgreSQL)
+```
+Use this when you want the consumer running continuously. Without `--auto-transform`, it only writes Bronze — you'd still need to run Batch or Transform Only afterward to get data into Silver/Gold.
+
+```bash
+python main.py --streaming --auto-transform 300   # transform every 5 minutes
+```
+
+**Quick rule of thumb:**
+- Made a change in MongoDB → **Batch**
+- Pipeline failed mid-run / re-run transform only → **Transform Only**
+- Want live/continuous ingestion → **Streaming** with `--auto-transform` enabled
+
+---
+
+**Q: Why does Sync Metabase button exist if data already appears in Metabase automatically?**
+
+There are two different things Metabase syncs:
+
+**Data (automatic, always live)** — Metabase queries PostgreSQL directly when you open a dashboard or question. New rows in existing tables appear immediately — no button needed.
+
+**Schema (what the button does)** — Metabase caches its own internal metadata about your database: table names, column names, field types, and filter values. This cache only updates when a schema sync runs. The button is needed when:
+- You add a **new table** to PostgreSQL — Metabase won't know it exists until a schema sync
+- You add a **new column** to an existing table — Metabase won't show it as a filter/grouping option
+- You want to refresh **field value dropdowns** — e.g. a new product category added to the column's cache
+
+In normal pipeline operation (adding rows to existing tables), the Sync Metabase button does nothing useful. It only matters when your PostgreSQL **structure** changes, not just the data inside it.
+
+---
+
+**Q: If I add a new collection to MongoDB, will it automatically appear in Metabase when I run the pipeline?**
+
+No — each layer from Silver onward is hardcoded for the 5 existing collections:
+
+| Layer | Behaviour | Why |
+|---|---|---|
+| **Kafka Connect** | ✅ Auto-picks up | `"collection": ""` in connector config watches all collections |
+| **Consumer → Bronze** | ✅ Auto-writes | `flush_to_bronze()` routes by collection name dynamically |
+| **Transform → Silver** | ❌ Blocked | `run_silver()` has hardcoded functions for only 5 collections |
+| **Load → PostgreSQL** | ❌ Blocked | `SILVER_TABLES` in `load.py` is a hardcoded dict |
+| **Metabase** | ❌ Blocked | Needs a schema sync to detect any new PostgreSQL table |
+
+To fully add a new collection you need to:
+1. Add a `clean_<collection>_from_events()` function in `etl/transform.py` and register it in `run_silver()`
+2. Add an entry to `SILVER_TABLES` in `etl/load.py`
+3. Click **Sync Metabase** so Metabase detects the new PostgreSQL table
+
+---
+
 ## 9. Semantic Search API
 
 A FastAPI application (`api/search_api.py`) exposes the pgvector embeddings over HTTP with a built-in browser UI.
@@ -540,7 +620,10 @@ Then open `http://localhost:8001`.
 - Each write to MongoDB triggers a Kafka change event automatically; the flow diagram dots pulse to confirm
 
 **Pipeline Runner**
-- Mode selector: Batch (consume for N seconds then transform + load), Transform Only (re-run from existing Bronze), Streaming (continuous consumer with optional auto-transform interval)
+- Mode selector: three modes — see Q&A section for when to use each
+  - **Batch** — consume Kafka for N seconds, then transform + load all layers (default)
+  - **Transform Only** — skip consume, re-run transform + load from existing Bronze files
+  - **Streaming** — continuous consumer with optional auto-transform interval
 - Live SSE log console — streams `stdout` from `main.py` in real time, color-coded by stage
 - Stage dots pulse as each phase of the pipeline runs
 

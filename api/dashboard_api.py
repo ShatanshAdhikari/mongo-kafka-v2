@@ -13,7 +13,10 @@ Pages (hash-routed SPA):
 import asyncio
 import json
 import os
+import queue
+import subprocess
 import sys
+import threading
 from contextlib import asynccontextmanager
 from typing import Optional
 
@@ -256,20 +259,36 @@ async def pipeline_run(
 
     async def stream():
         yield f"data: {json.dumps('Starting: ' + ' '.join(os.path.basename(c) for c in cmd))}\n\n"
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd, cwd=_BASE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT,
-            )
-            async for line in proc.stdout:
-                text = line.decode("utf-8", errors="replace").rstrip()
-                if text:
-                    yield f"data: {json.dumps(text)}\n\n"
-            await proc.wait()
-            yield f"data: {json.dumps(f'[EXIT] code={proc.returncode}')}\n\n"
-        except Exception as exc:
-            yield f"data: {json.dumps(f'[ERROR] {type(exc).__name__}: {exc!r}')}\n\n"
+
+        # Use a thread + queue so asyncio.create_subprocess_exec (broken on
+        # Windows SelectorEventLoop) is never needed.
+        q: queue.Queue = queue.Queue()
+
+        def _run():
+            try:
+                proc = subprocess.Popen(
+                    cmd, cwd=_BASE,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                )
+                for raw in proc.stdout:
+                    q.put(raw.decode("utf-8", errors="replace").rstrip())
+                proc.wait()
+                q.put(f"[EXIT] code={proc.returncode}")
+            except Exception as exc:
+                q.put(f"[ERROR] {type(exc).__name__}: {exc!r}")
+            finally:
+                q.put(None)  # sentinel
+
+        threading.Thread(target=_run, daemon=True).start()
+
+        loop = asyncio.get_event_loop()
+        while True:
+            text = await loop.run_in_executor(None, q.get)
+            if text is None:
+                break
+            if text:
+                yield f"data: {json.dumps(text)}\n\n"
+
         yield "data: __DONE__\n\n"
 
     return StreamingResponse(
